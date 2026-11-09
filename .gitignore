@@ -1,0 +1,77 @@
+
+# ==============================
+# Arduino IDE - Build artifacts
+# ==============================
+build/
+build-*/
+*.elf
+*.hex
+*.bin
+*.eep
+*.map
+*.d
+*.o
+*.a
+*.out
+
+# ==============================
+# Arduino IDE - Temporary files
+# ==============================
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+*.orig
+
+# ==============================
+# Arduino IDE - Local settings
+# ==============================
+.vscode/
+.idea/
+*.code-workspace
+
+# ==============================
+# Arduino CLI
+# ==============================
+arduino-cli.yaml
+arduino-cli.yml
+
+# ==============================
+# PlatformIO (if used)
+# ==============================
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# ==============================
+# Serial monitor / logs
+# ==============================
+*.log
+*.trace
+
+# ==============================
+# Operating system files
+# ==============================
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+ehthumbs.db
+
+# ==============================
+# Editor files
+# ==============================
+*.sublime-workspace
+*.sublime-project
+.project
+.classpath
+.settings/
+
+# ==============================
+# Backup files
+# ==============================
+*.old
+*.backup
+*.orig
