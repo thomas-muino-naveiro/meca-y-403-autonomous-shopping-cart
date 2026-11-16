@@ -69,14 +69,34 @@ char masterBuffer[100];
 uint8_t masterIndex = 0;
 
 // =================================================
-// PID
+// PID (distance, motor A speed, motor B speed)
 // =================================================
+
 float pidValue; // Correction to apply
 int error; // Error
+float distanceToTarget;
+int targetSpeed;
 float KP = 0.01;
 float KI = 0;
 float KD = 0;
 int pastErrors[5] = {0, 0, 0, 0, 0}; // Recent errors for the integral
+
+float pidValueA;
+float pidValueB;
+int errorA;
+int errorB;
+int speedA:
+int speedB;
+int desiredMotorSpeedA;
+int desiredMotorSpeedB; 
+float KP_A = 0.01;
+float KI_A = 0;
+float KD_A = 0;
+float KP_B = 0.01;
+float KI_B = 0;
+float KD_B = 0;
+int pastErrorsA[5] = {0, 0, 0, 0, 0};
+int pastErrorsB[5] = {0, 0, 0, 0, 0};
 
 // =================================================
 // SETUP
@@ -117,26 +137,52 @@ void setup() {
 
 void loop() {
 
-  // Read target/master output
+  // Read UWB sensors (results are used by pid())
   readMaster();
-
-  // Try to synchronize measurements
   synchronizeMeasurements();
+  
 
-  updatePidValue()
-  correctMotion()
+  // Main PID, TODO: maybe call pid() less often than motorPid()
+  pid();
+  // Cascade (inner) motor PID
+  motorPid();
+ 
 }
 
+// =================================================
+// PID FUNCTIONS
+// =================================================
 
+/*
+  void pid()
+    Calls all PID functions.
+*/
+void pid() {
+  updatePidValues();
+  updateTargetSpeed();
+}
 
+/*
+  void updateTargetSpeed()
+    Applies PID correction to the target speed.
+*/
+void updateTargetSpeed() {
+  // TODO: map DESIRED_DISTANCE and the current distanceToTarget to speed values
+  targetSpeed = static_cast<int>(DESIRED_DISTANCE + pidValue);
 
+  // TODO: not valid if we need to turn, maybe scale these values in other "turning" functions
+  desiredMotorSpeedA = targetSpeed;
+  desiredMotorSpeedB = targetSpeed;
+}
 
-
-
-// Updates pastErrors and pidValue
+/*
+  float updatePidValues()
+    Updates PID related variables.
+*/
 float updatePidValue() {
     // Current error
-    error = DESIRED_DISTANCE - ;
+    error = desiredMotorSpeed - currentMotorSpeed;
+
     
     // Update the pastError list
     for (int i = 0; i < 4; i++) {
@@ -148,13 +194,15 @@ float updatePidValue() {
     pidValue = (KP * error) + (KI * sumArray(pastErrors)) + (KD * (pastErrors[0] - pastErrors[1]));
 }
 
-void correctMotion() {
-}
-
 // =================================================
-// MASTER UART READING
+// UWB RELATED FUNCTIONS
 // =================================================
 
+/*
+  void readMaster()
+    Reads incoming data (measurements) from the master anchor and stores them.
+    When finished call processMasterPacket() to decode the data.
+*/
 void readMaster() {
 
   while (Serial3.available() > 0) {
@@ -186,10 +234,10 @@ void readMaster() {
   }
 }
 
-// =================================================
-// MASTER PACKET PARSING
-// =================================================
-
+/*
+  void processMasterPacket()
+    Decodes the received (measured) data and stores the measurements.
+*/
 void processMasterPacket(char* packet) {
 
   char slotText[8];
@@ -263,10 +311,10 @@ void processMasterPacket(char* packet) {
   }
 }
 
-// =================================================
-// SYNCHRONIZE MEASUREMENTS
-// =================================================
-
+/*
+  void synchronizeMeasurements()
+    Makes sure measurements from both slave anchors are only used if they are the newest available and correctly synced.
+*/
 void synchronizeMeasurements() {
   
   // If we have some new measurements to verify
@@ -274,7 +322,7 @@ void synchronizeMeasurements() {
     return;
   }
  
-  // millis() overflows and wraps around after 50 days, the code could handle that too
+  // Warning: millis() overflows and wraps around after 50 days, the code could handle that too
   uint32_t difference = abs(
     (uint32_t)(anchor1.timestamp - anchor2.timestamp)
   );
@@ -302,10 +350,10 @@ void synchronizeMeasurements() {
   calculatePosition();
 }
 
-// =================================================
-// POSITION CALCULATION
-// =================================================
-
+/*
+  void calculatePosition()
+    Calculates the position from the measurements.
+*/
 void calculatePosition() {
 
   float d1 = anchor1.distance;
@@ -331,4 +379,117 @@ void calculatePosition() {
   float distanceFromTarget = 
   float angleToTarget = 
 
-  
+// =================================================
+// MOTOR RELATED FUNCTIONS
+// =================================================
+
+void directionControl() {
+  // Set motors to maximum speed
+  digitalWrite(enA, HIGH);
+  digitalWrite(enB, HIGH);
+
+  // Turn on motor A & B
+  digitalWrite(in1, HIGH);
+  digitalWrite(in2, LOW);
+  digitalWrite(in3, HIGH);
+  digitalWrite(in4, LOW);
+  delay(2000);
+
+  // Now change motor directions
+  digitalWrite(in1, LOW);
+  digitalWrite(in2, HIGH);
+  digitalWrite(in3, LOW);
+  digitalWrite(in4, HIGH);
+  delay(2000);
+
+  // Turn off motors
+  digitalWrite(in1, LOW);
+  digitalWrite(in2, LOW);
+  digitalWrite(in3, LOW);
+  digitalWrite(in4, LOW);
+}
+
+void speedControl() {
+  // Turn on motors
+  digitalWrite(in1, LOW);
+  digitalWrite(in2, HIGH);
+  digitalWrite(in3, LOW);
+  digitalWrite(in4, HIGH);
+
+  // Accelerate from zero to maximum speed
+  for (int i = 0; i < 256; i++) {
+    analogWrite(enA, i);
+    analogWrite(enB, i);
+    delay(20);
+  }
+
+  // Decelerate from maximum speed to zero
+  for (int i = 255; i >= 0; --i) {
+    analogWrite(enA, i);
+    analogWrite(enB, i);
+    delay(20);
+  }
+
+  // Now turn off motors
+  digitalWrite(in1, LOW);
+  digitalWrite(in2, LOW);
+  digitalWrite(in3, LOW);
+  digitalWrite(in4, LOW);
+}
+
+/*
+  void motorPid()
+    Calls all motor PID functions.
+*/
+void motorPid() {
+  readMotorEncoders();
+  updateMotorPidValues();
+  stabilizeMotors();
+}
+
+void readMotorEncoders() {
+
+  currentMotorSpeedA = ;
+  currentMotorSpeed = ;
+
+}
+
+/*
+  void stabilizeMotors()
+    Applies PID correction to motor speeds (PWM voltages).
+*/
+void stabilizeMotors() {
+  speedA = static_cast<int>(desiredMotorSpeedA + pidValueA);
+  speedB = static_cast<int>(desiredMotorSpeedB + pidValueB);
+}
+
+/*
+  float updateMotorPidValues()
+    Updates PID related variables for the motors.
+*/
+float updateMotorPidValues() {
+    // Current error
+    errorA = desiredMotorSpeedA - currentMotorSpeedA;
+    errorB = desiredMotorSpeedB - currentMotorSpeedB;
+
+    
+    // Update the pastError list
+    for (int i = 0; i < 4; i++) {
+        pastErrorsA[i] = pastErrorsA[i + 1];
+        pastErrorsB[i] = pastErrorsB[i + 1];
+    }
+    pastErrorsA[0] = errorA;
+    pastErrorsB[0] = errorB;
+    
+    // Update pidValue
+    pidValueA = (KP_A * errorA) + (KI_A * sumArray(pastErrorsA)) + (KD_A * (pastErrorsA[0] - pastErrorsA[1]));
+    pidValueB = (KP_B * errorB) + (KI_B * sumArray(pastErrorsA)) + (KD_B * (pastErrorsB[0] - pastErrorsB[1]));
+}
+
+// =================================================
+// UTILITY FUNCTIONS
+// =================================================
+
+void sumArray() {
+
+}
