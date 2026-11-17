@@ -3,6 +3,15 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <Encoder.h>
+
+// RPM = 166
+// GEARBOX RATIO 30:1 (RATIO = 30)
+// PPR = 11
+// XQUAD = 4 (quadrature decoding)
+// CPR = PPR x RATIO x XQUAD 
+
+const float CPR = 11*30*4
 
 // =================================================
 // CONFIGURATION
@@ -22,23 +31,31 @@ const uint32_t MAX_PAIR_MS = 250;
 const char* ANCHOR_1_ADDR = "1111";
 const char* ANCHOR_2_ADDR = "2222";
 
-// Motor A driver pins
-const int ENA = 9; // To control speed
+// Motor L driver pins
+const int ENL = 9; // To control speed
 const int IN1 = 8; // To control direction
 const int IN2 = 7; // To control direction
 
-// Motor A encoder pins
-const int ENCA1 = ;
-const int ENCB1 = ;
+// Motor L encoder pins
+const int ENCLA = 2;
+const int ENCLB= 22;
 
-// Motor B driver pins
-const int ENB = 3;
+// Motor R driver pins
+const int ENR = 3;
 const int IN3 = 5;
 const int IN4 = 4;
 
-// Motor B encoder pins
-const int ENCA2 = ;
-const int ENCB2 = ;
+// Motor R encoder pins
+const int ENCRA = 18;
+const int ENCRB = 23;
+
+Encoder encL(ENCLA, ENCLB); // left motor
+Encoder encR(ENCRA, ENCRB);  // right motor 
+
+long countL = 0;
+long countR = 0;
+long lastCountL = 0;
+long lastCountR = 0;
 
 // =================================================
 // MEASUREMENT STRUCTURE
@@ -81,22 +98,26 @@ float KI = 0;
 float KD = 0;
 int pastErrors[5] = {0, 0, 0, 0, 0}; // Recent errors for the integral
 
-float pidValueA;
-float pidValueB;
-int errorA;
-int errorB;
-int speedA:
-int speedB;
-int desiredMotorSpeedA;
-int desiredMotorSpeedB; 
-float KP_A = 0.01;
-float KI_A = 0;
-float KD_A = 0;
-float KP_B = 0.01;
-float KI_B = 0;
-float KD_B = 0;
-int pastErrorsA[5] = {0, 0, 0, 0, 0};
-int pastErrorsB[5] = {0, 0, 0, 0, 0};
+float pidValueL;
+float pidValueR;
+int errorL;
+int errorR;
+float speedL:
+float speedR;
+float desiredMotorSpeedL;
+float currentMotorSpeedL;
+float currentMotorSpeedR;
+float desiredMotorSpeedR; 
+float KP_L = 0.01;
+float KI_L = 0;
+float KD_L = 0;
+float KP_R = 0.01;
+float KI_R = 0;
+float KD_R = 0;
+int pastErrorsL[5] = {0, 0, 0, 0, 0};
+int pastErrorsR[5] = {0, 0, 0, 0, 0};
+
+unsigned long lastSampleTime = 0;
 
 // =================================================
 // SETUP
@@ -114,8 +135,8 @@ void setup() {
   Serial3.begin(BAUD_RATE);
 
   // Set motor driver pins to outputs
-  pinMode(ENA, OUTPUT);
-  pinMode(ENB, OUTPUT);
+  pinMode(ENL, OUTPUT);
+  pinMode(ENR, OUTPUT);
   pinMode(IN1, OUTPUT);
   pinMode(IN2, OUTPUT);
   pinMode(IN3, OUTPUT);
@@ -128,7 +149,6 @@ void setup() {
   digitalWrite(IN4, LOW);
 
   delay(500);
-  );
 }
 
 // =================================================
@@ -385,56 +405,56 @@ void calculatePosition() {
 
 void directionControl() {
   // Set motors to maximum speed
-  digitalWrite(enA, HIGH);
-  digitalWrite(enB, HIGH);
+  digitalWrite(ENL, HIGH);
+  digitalWrite(ENR, HIGH);
 
   // Turn on motor A & B
-  digitalWrite(in1, HIGH);
-  digitalWrite(in2, LOW);
-  digitalWrite(in3, HIGH);
-  digitalWrite(in4, LOW);
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+  digitalWrite(IN3, HIGH);
+  digitalWrite(IN4, LOW);
   delay(2000);
 
   // Now change motor directions
-  digitalWrite(in1, LOW);
-  digitalWrite(in2, HIGH);
-  digitalWrite(in3, LOW);
-  digitalWrite(in4, HIGH);
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, HIGH);
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, HIGH);
   delay(2000);
 
   // Turn off motors
-  digitalWrite(in1, LOW);
-  digitalWrite(in2, LOW);
-  digitalWrite(in3, LOW);
-  digitalWrite(in4, LOW);
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, LOW);
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, LOW);
 }
 
 void speedControl() {
   // Turn on motors
-  digitalWrite(in1, LOW);
-  digitalWrite(in2, HIGH);
-  digitalWrite(in3, LOW);
-  digitalWrite(in4, HIGH);
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, HIGH);
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, HIGH);
 
   // Accelerate from zero to maximum speed
   for (int i = 0; i < 256; i++) {
-    analogWrite(enA, i);
-    analogWrite(enB, i);
+    analogWrite(ENL, i);
+    analogWrite(ENR, i);
     delay(20);
   }
 
   // Decelerate from maximum speed to zero
   for (int i = 255; i >= 0; --i) {
-    analogWrite(enA, i);
-    analogWrite(enB, i);
+    analogWrite(ENL, i);
+    analogWrite(ENR, i);
     delay(20);
   }
 
   // Now turn off motors
-  digitalWrite(in1, LOW);
-  digitalWrite(in2, LOW);
-  digitalWrite(in3, LOW);
-  digitalWrite(in4, LOW);
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, LOW);
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, LOW);
 }
 
 /*
@@ -449,9 +469,25 @@ void motorPid() {
 
 void readMotorEncoders() {
 
-  currentMotorSpeedA = ;
-  currentMotorSpeed = ;
+  unsigned long currentTime = micros();
+  
+  // Read the encoders only every 50 ms
+  if (currentTime - lastSampleTime >= 50000) {
 
+    countL = encL.read();
+    countR = encR.read();
+
+    float dt = (currentTime - lastSampleTime) / 1000000.0;
+
+    currentMotorSpeedL = ((countL - lastCountL) / (float)CPR) * (60.0 / dt);
+
+    currentMotorSpeedR = ((countR - lastCountR) / (float)CPR) * (60.0 / dt);
+
+    lastCountL = countL;
+    lastCountR = countR;
+
+    lastSampleTime = currentTime;
+  }
 }
 
 /*
@@ -459,8 +495,8 @@ void readMotorEncoders() {
     Applies PID correction to motor speeds (PWM voltages).
 */
 void stabilizeMotors() {
-  speedA = static_cast<int>(desiredMotorSpeedA + pidValueA);
-  speedB = static_cast<int>(desiredMotorSpeedB + pidValueB);
+  speedL = static_cast<int>(desiredMotorSpeedL + pidValueL);
+  speedR = static_cast<int>(desiredMotorSpeedR + pidValueR);
 }
 
 /*
@@ -469,21 +505,21 @@ void stabilizeMotors() {
 */
 float updateMotorPidValues() {
     // Current error
-    errorA = desiredMotorSpeedA - currentMotorSpeedA;
-    errorB = desiredMotorSpeedB - currentMotorSpeedB;
+    errorL = desiredMotorSpeedL - currentMotorSpeedL;
+    errorR = desiredMotorSpeedR - currentMotorSpeedR;
 
     
     // Update the pastError list
     for (int i = 0; i < 4; i++) {
-        pastErrorsA[i] = pastErrorsA[i + 1];
-        pastErrorsB[i] = pastErrorsB[i + 1];
+        pastErrorsL[i] = pastErrorsL[i + 1];
+        pastErrorsR[i] = pastErrorsR[i + 1];
     }
-    pastErrorsA[0] = errorA;
-    pastErrorsB[0] = errorB;
+    pastErrorsL[0] = errorL;
+    pastErrorsR[0] = errorR;
     
     // Update pidValue
-    pidValueA = (KP_A * errorA) + (KI_A * sumArray(pastErrorsA)) + (KD_A * (pastErrorsA[0] - pastErrorsA[1]));
-    pidValueB = (KP_B * errorB) + (KI_B * sumArray(pastErrorsA)) + (KD_B * (pastErrorsB[0] - pastErrorsB[1]));
+    pidValueL = (KP_L * errorL) + (KI_L * sumArray(pastErrorsL)) + (KD_L * (pastErrorsL[0] - pastErrorsL[1]));
+    pidValueR = (KP_R * errorR) + (KI_R * sumArray(pastErrorsR)) + (KD_R * (pastErrorsR[0] - pastErrorsR[1]));
 }
 
 // =================================================
