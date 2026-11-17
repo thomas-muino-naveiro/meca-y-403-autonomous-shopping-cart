@@ -19,7 +19,7 @@ const float CPR = 11*30*4
 
 const uint32_t BAUD_RATE = 115200;
 
-// Distances (m)
+// Distances (m) and angles
 const float BASELINE_M = 0.30;
 const float DESIRED_DISTANCE = 0.50;
 
@@ -92,6 +92,7 @@ uint8_t masterIndex = 0;
 float pidValue; // Correction to apply
 int error; // Error
 float distanceToTarget;
+float angleToTarget;
 int targetSpeed;
 float KP = 0.01;
 float KI = 0;
@@ -166,6 +167,8 @@ void loop() {
   pid();
   // Cascade (inner) motor PID
   motorPid();
+
+  // TODO: "move" function containing turning logic and updates to motor speeds after the pid
  
 }
 
@@ -396,8 +399,8 @@ void calculatePosition() {
 
   float y = sqrt(ySquared);
 
-  float distanceFromTarget = 
-  float angleToTarget = 
+  float distanceToTarget = sqrt(ySquared + x*x);
+  float angleToTarget = atan2(x, y);
 
 // =================================================
 // MOTOR RELATED FUNCTIONS
