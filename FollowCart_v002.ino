@@ -39,7 +39,7 @@ const uint32_t PING_MS = 50; // One ultrasonic ping every 50 ms, so the sensors 
 
 // Wheel speeds (rpm). 100 rpm = 0.34 m/s with our 65 mm wheels
 const float MAX_SPEED = 180; // Top speed (about 0.6 m/s)
-const int TURN_PWM = 100; // PWM (not rpm) while turning on the spot. Must be well above the PWM where the wheels start to turn
+const float TURN_SPEED = 45; // Wheel speed (rpm, not PWM) while turning on the spot: motorPid() keeps this speed, whatever the battery, load or floor
 
 // UWB smoothing: take 30 % of each change (less noise) filtering
 const float SMOOTHING = 0.3;
@@ -206,25 +206,19 @@ void pid() {
 
 /*
   void readAnchors()
-    Reads one complete packet (one line, ex: P,0000,125cm) from each anchor
-    that has data, and gives it to processPacket() to decode.
+    Reads one packet (one line, ex: P,0000,125cm) from each anchor that has data,
+    and gives it to processPacket() to decode.
 */
 void readAnchors() {
 
-  char packet[24]; // One packet is about 14 characters. This text only exists while the function runs
-
-  // Anchor 1 (left), on Serial2: read up to the end of the line
+  // Anchor 1 (left), on Serial2
   if (Serial2.available() > 0) {
-    int length = Serial2.readBytesUntil('\n', packet, sizeof(packet) - 1);
-    packet[length] = '\0'; // Mark the end of the text
-    processPacket(packet, 1);
+    processPacket(Serial2.readStringUntil('\n'), 1);
   }
 
-  // Anchor 2 (right), on Serial3: the same
+  // Anchor 2 (right), on Serial3
   if (Serial3.available() > 0) {
-    int length = Serial3.readBytesUntil('\n', packet, sizeof(packet) - 1);
-    packet[length] = '\0';
-    processPacket(packet, 2);
+    processPacket(Serial3.readStringUntil('\n'), 2);
   }
 }
 
@@ -233,24 +227,15 @@ void readAnchors() {
     Decodes the received (measured) data and stores the measurements.
     anchorNumber: 1 = anchor 1 (left), 2 = anchor 2 (right).
 */
-void processPacket(char* packet, int anchorNumber) {
+void processPacket(String packet, int anchorNumber) {
 
   // A distance packet starts with P (P,0000,125cm). Other lines are ignored
-  if (packet[0] != 'P') {
+  if (!packet.startsWith("P")) {
     return;
   }
 
-  // The distance comes after the second comma
-  char* comma = strchr(packet, ','); // First comma
-  if (comma != NULL) {
-    comma = strchr(comma + 1, ','); // Second comma
-  }
-  if (comma == NULL) {
-    return;
-  }
-
-  // atoi reads the number and stops at the first letter: "125cm" gives 125
-  int distanceCM = atoi(comma + 1);
+  // The distance comes after the last comma. toInt() stops at the letters: "125cm" gives 125
+  int distanceCM = packet.substring(packet.lastIndexOf(',') + 1).toInt();
 
   if (distanceCM <= 0 || distanceCM > 10000) {
     return;
@@ -393,7 +378,7 @@ void setMotor(int en, int in1, int in2, int pwm) {
 
 /*
   void motorPid()
-    Every ENC_READ_TIME (50 ms): measures the speed of each wheel with the encoders
+    Every ENC_READ_TIME (1- 50 ms): measures the speed of each wheel with the encoders
     and corrects its PWM, so both wheels turn at their wanted speed (no drift).
     The wanted speed in rpm is also the first guess of the PWM: our motor turns about
     265 rpm at PWM 255, so 1 rpm is about 1 PWM. The PI corrects the rest.
@@ -422,9 +407,9 @@ void motorPid() {
   errorSumL = constrain(errorSumL + errorL, -SUM_LIMIT_MOTORS, SUM_LIMIT_MOTORS);
   errorSumR = constrain(errorSumR + errorR, -SUM_LIMIT_MOTORS, SUM_LIMIT_MOTORS);
 
-  // 3. PWM = first guess (wanted rpm) + PI correction
-  int speedL = constrain(desiredMotorSpeedL + KP_MOTOR * errorL + KI_MOTOR * errorSumL, 0, 255);
-  int speedR = constrain(desiredMotorSpeedR + KP_MOTOR * errorR + KI_MOTOR * errorSumR, 0, 255);
+  // 3. PWM = first guess (wanted rpm) + PI correction. Negative = backward (needed to turn on the spot)
+  int speedL = constrain(desiredMotorSpeedL + KP_MOTOR * errorL + KI_MOTOR * errorSumL, -255, 255);
+  int speedR = constrain(desiredMotorSpeedR + KP_MOTOR * errorR + KI_MOTOR * errorSumR, -255, 255);
 
   // Wanted speed 0 = brake, and forget the sum
   if (desiredMotorSpeedL == 0) {
@@ -447,6 +432,8 @@ void motorPid() {
 void brake() {
     desiredMotorSpeedL = 0;
     desiredMotorSpeedR = 0;
+    errorSumL = 0; // Forget the I part of the motor PID
+    errorSumR = 0;
     setMotor(ENL, IN1, IN2, 0);
     setMotor(ENR, IN3, IN4, 0);
 }
@@ -488,9 +475,8 @@ void move() {
 
 /*
   void turn()
-    1. Stop and stand still 1.7 s: 0.7 s to stop rolling, then 1 s to average the angle
-       (one UWB angle can be 10 degrees off, the average of about 10 is much better)
-    2. Turn on the spot by that average angle, counting the left encoder
+    1. Stop. Wait 0.7 s, then average the angle for 1 s (one UWB angle can be 10 degrees off)
+    2. Turn on the spot by that angle, counting the left encoder
     3. Stop
 */
 void turn() {
@@ -499,61 +485,44 @@ void turn() {
   brake();
   float sum = 0;
   int n = 0;
-  unsigned long stopTime = millis();
-
-  while (millis() - stopTime < 1700) {
+  unsigned long startTime = millis();
+  while (millis() - startTime < 1700) {
+    newPosition = false;
     readAnchors();
     synchronizeMeasurements();
-
-    if (newPosition) {
-      newPosition = false;
-
-      if (millis() - stopTime > 700) {
-        sum = sum + angleToTarget;
-        n = n + 1;
-      }
+    if (newPosition && millis() - startTime > 700) {
+      sum = sum + angleToTarget;
+      n = n + 1;
     }
   }
 
   // No UWB data, or the shopper is almost in front after all: no turn
-  if (n == 0) {
+  if (n == 0 || abs(sum / n) < radians(MIN_TURN_ANGLE)) {
     return;
   }
   float angle = sum / n;
-  if (abs(angle) < radians(MIN_TURN_ANGLE)) {
-    return;
-  }
   Serial.print(F("Turn (deg): "));
   Serial.println(degrees(angle));
 
-  // 2. Turn on the spot: one wheel forward, the other backward. Each wheel rolls
-  //    an arc of angle x TRACK / 2, which is this many encoder counts:
+  // 2. Turn on the spot: direction 1 = right, -1 = left. Each wheel rolls an arc of
+  //    angle x TRACK / 2, which is this many encoder counts:
   long countsToTurn = abs(angle) * TRACK / 2 / WHEEL_CIRCUMFERENCE * CPR;
-
-  // Shopper on the right: turn right
-  if (angle > 0) {
-    setMotor(ENL, IN1, IN2, TURN_PWM);
-    setMotor(ENR, IN3, IN4, -TURN_PWM);
+  float direction = 1;
+  if (angle < 0) {
+    direction = -1;
   }
-  // Shopper on the left: turn left
-  else {
-    setMotor(ENL, IN1, IN2, -TURN_PWM);
-    setMotor(ENR, IN3, IN4, TURN_PWM);
-  }
+  desiredMotorSpeedL = direction * TURN_SPEED;
+  desiredMotorSpeedR = -direction * TURN_SPEED;
 
   long startCount = encL.read();
-  unsigned long turnStartTime = millis();
-
-  while (abs(encL.read() - startCount) < countsToTurn && millis() - turnStartTime < 4000) {
-
-    // Keep reading the UWB, otherwise its serial buffers overflow and give old data
-    readAnchors();
+  startTime = millis();
+  while (abs(encL.read() - startCount) < countsToTurn && millis() - startTime < 4000) {
+    readAnchors();  // Keep reading the UWB (its serial buffers are small)
     synchronizeMeasurements();
-
-    // Brake and abort turn if an obstacle appears mid-turn
+    motorPid();     // Keeps both wheels at TURN_SPEED
     obstacle = checkObstacle();
     if (obstacle) {
-      break;
+      break;        // Something in front: stop turning
     }
   }
 
