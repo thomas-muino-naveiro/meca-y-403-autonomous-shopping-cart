@@ -34,7 +34,7 @@ const uint32_t MAX_PAIR_MS = 250;
 // Times (ms)
 const uint32_t LOST_MS = 500; // No new position for this long: the shopper is lost
 const uint32_t TURN_CONFIRM_MS = 500; // The angle must stay above TURN_ANGLE this long
-const uint32_t ENC_READ_TIME = 50; // Read the encoders and update the motor PID every 50 ms
+const uint32_t ENC_READ_TIME = 50; // Encoder reading + motor PID step (ms). Can be tried from 1 to 50: see which works best
 const uint32_t PING_MS = 50; // One ultrasonic ping every 50 ms, so the sensors do not hear each other's echoes
 
 // Wheel speeds (rpm). 100 rpm = 0.34 m/s with our 65 mm wheels
@@ -378,14 +378,14 @@ void setMotor(int en, int in1, int in2, int pwm) {
 
 /*
   void motorPid()
-    Every ENC_READ_TIME (1- 50 ms): measures the speed of each wheel with the encoders
+    Every ENC_READ_TIME (1 to 50 ms): measures the speed of each wheel with the encoders
     and corrects its PWM, so both wheels turn at their wanted speed (no drift).
     The wanted speed in rpm is also the first guess of the PWM: our motor turns about
     265 rpm at PWM 255, so 1 rpm is about 1 PWM. The PI corrects the rest.
 */
 void motorPid() {
 
-  // Only every ENC_READ_TIME: the PID numbers are made for this step
+  // Only every ENC_READ_TIME. If the motors hum or shake with a short time, try a longer one or a smaller KI_MOTOR
   unsigned long currentTime = millis();
   if (currentTime - lastSampleTime < ENC_READ_TIME) {
     return;
@@ -504,15 +504,20 @@ void turn() {
   Serial.print(F("Turn (deg): "));
   Serial.println(degrees(angle));
 
-  // 2. Turn on the spot: direction 1 = right, -1 = left. Each wheel rolls an arc of
+  // 2. Turn on the spot: one wheel forward, the other backward. Each wheel rolls an arc of
   //    angle x TRACK / 2, which is this many encoder counts:
   long countsToTurn = abs(angle) * TRACK / 2 / WHEEL_CIRCUMFERENCE * CPR;
-  float direction = 1;
-  if (angle < 0) {
-    direction = -1;
+
+  // Shopper on the right: turn right
+  if (angle > 0) {
+    desiredMotorSpeedL = TURN_SPEED;
+    desiredMotorSpeedR = -TURN_SPEED;
   }
-  desiredMotorSpeedL = direction * TURN_SPEED;
-  desiredMotorSpeedR = -direction * TURN_SPEED;
+  // Shopper on the left: turn left
+  else {
+    desiredMotorSpeedL = -TURN_SPEED;
+    desiredMotorSpeedR = TURN_SPEED;
+  }
 
   long startCount = encL.read();
   startTime = millis();
