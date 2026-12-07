@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <Encoder.h>
 #include <SimpleKalmanFilter.h>
+#include <math.h>
 
 // RPM = 265
 // GEARBOX RATIO 19:1 (RATIO = 19)
@@ -20,12 +21,12 @@ const uint32_t BAUD_RATE = 115200;
 // Distances (m) and angles
 // The two UWB anchors are on the front wheel axle, so the angle is measured from the axle
 const float BASELINE_M = 0.38; // Distance between the two anchors (CAD: about 0.38 m). MEASURE IT
-const float ANCHOR_OFFSET = 0.0; // Anchor 1 minus anchor 2 with the shopper straight in front (m). Measure once with UwbTest (it prints cm: 3 cm -> 0.03)
+const float ANCHOR_OFFSET = 0.25; // Anchor 1 minus anchor 2 with the shopper straight in front (m). Measure once with UwbTest (it prints cm: 3 cm -> 0.03)
 const float DESIRED_DISTANCE = 1.20; // Desired distance to the shopper
 
 const float LOST_DISTANCE = 5.0; // Consider to have lost the shopper when past this distance
 const float TRACK = 0.40; // Distance between the two wheels
-const float TURN_ANGLE = 25; // Angle to the shopper that triggers a turn
+const float TURN_ANGLE = 34; // Angle to the shopper that triggers a turn
 
 // Maximum permitted time difference between the two UWB measurements
 const unsigned long MAX_PAIR_MS = 250;
@@ -55,8 +56,8 @@ const int ENCLB= 22;
 
 // Motor R driver pins
 const int ENR = 3;
-const int IN3 = 5;
-const int IN4 = 4;
+const int IN3 = 4;
+const int IN4 = 5;
 
 // Motor R encoder pins
 const int ENCRA = 18;
@@ -94,8 +95,8 @@ Measurement anchor1 = {0, 0};
 Measurement anchor2 = {0, 0};
 
 // Kalman Filter
-SimpleKalmanFilter filterAnchor1(0.30, 0.30, 0.01);
-SimpleKalmanFilter filterAnchor2(0.30, 0.30, 0.01);
+SimpleKalmanFilter filterAnchor1(0.30, 0.30, 0.25);
+SimpleKalmanFilter filterAnchor2(0.30, 0.30, 0.25);
 
 // New measurement flags (used to know if newer measurements are available, as these are more relevant)
 bool newAnchor1 = false;
@@ -161,6 +162,7 @@ void setup() {
 
   // No turning right at the start
   lastSmallAngleTime = millis();
+
 }
 
 // =================================================
@@ -173,10 +175,10 @@ void loop() {
   readAnchors();
   synchronizeMeasurements();
 
-  // Main (outer) PID : get the target speed from the UWB measured distance
+  //Main (outer) PID : get the target speed from the UWB measured distance
   pid();
 
-  // "move" function containing turning and obstacle logic, and updates to motor speeds after the pid
+  //"move" function containing turning and obstacle logic, and updates to motor speeds after the pid
   move();
 
   // Cascade (inner) motor PID
@@ -319,8 +321,7 @@ void calculatePosition() {
   // Distance: the average of the two distances
   distanceToTarget = (d1 + d2) / 2;
   // Angle: the anchors are on the wheel axle, and the cart turns around the axle
-  angleToTarget = atan2(x, y);
-
+  angleToTarget = (180/M_PI)*atan2(x, y);
   // Let the program know a new position is available
   lastPositionTime = millis();
 
@@ -328,7 +329,11 @@ void calculatePosition() {
   Serial.print(F("distance (m): "));
   Serial.print(distanceToTarget);
   Serial.print(F("   angle (deg): "));
-  Serial.println(degrees(angleToTarget));
+  Serial.println(angleToTarget);
+  // Serial.print(F("d1 (m): "));
+  // Serial.print(d1);
+  // Serial.print(F("d2 (m): "));
+  // Serial.println(d2);
 }
 
 // =================================================
@@ -436,17 +441,19 @@ void move() {
   // Emergency stop: if any sensor sees an object within 30 cm, brake and wait
   if (obstacle) {
     brake();
+    lastSmallAngleTime = millis();
     return;
   }
 
   // Shopper lost (no new position for LOST_MS, or too far away): brake and wait
   if (millis() - lastPositionTime > LOST_MS || distanceToTarget > LOST_DISTANCE) {
     brake();
+    lastSmallAngleTime = millis();
     return;
   }
 
   // Store the last time the robot "didn't need to turn"
-  if (abs(angleToTarget) < radians(TURN_ANGLE)) {
+  if (fabs(angleToTarget) < TURN_ANGLE) {
     lastSmallAngleTime = millis();
   }
 
@@ -467,12 +474,12 @@ void move() {
     Turns in place by first averaging the angle. Brakes before and after the turn.
 */
 void turn() {
-
+  Serial.println("TURN");
   // Stop (brake)
   brake();
 
   // Turn in place. Each wheel rolls an arc of angle x TRACK / 2, which is this many encoder counts:
-  long countsToTurn = fabs(angleToTarget) * TRACK / 2 / WHEEL_CIRCUMFERENCE * CPR;
+  long countsToTurn = radians(fabs(angleToTarget)) * TRACK / 2.0 / WHEEL_CIRCUMFERENCE * CPR;
 
   // Shopper on the right: turn right
   if (angleToTarget > 0) {
