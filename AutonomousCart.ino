@@ -45,23 +45,23 @@ const float TURN_SPEED = 50; // Wheel speed (rpm, not PWM) while turning on the 
 // Anchor 2 = right anchor, on Serial3 (its TXD -> pin 15)
 // Serial1 is not used: its pin 18 is the right encoder
 
-// Motor L driver pins
-const int ENL = 9; // To control speed
-const int IN1 = 8; // To control direction
+// Motor L driver pins (A)
+const int ENL = 5; // To control speed
+const int IN1 = 6; // To control direction
 const int IN2 = 7; // To control direction
 
 // Motor L encoder pins
-const int ENCLA = 2;
-const int ENCLB= 22;
+const int ENCLA = 2; // both inverted in reality
+const int ENCLB= 22; 
 
-// Motor R driver pins
-const int ENR = 3;
-const int IN3 = 4;
-const int IN4 = 5;
+// Motor R driver pins (B)
+const int ENR = 10;
+const int IN4 = 8; // inverse in3 et 4 in reality
+const int IN3 = 9;
 
 // Motor R encoder pins
 const int ENCRA = 18;
-const int ENCRB = 23;
+const int ENCRB = 23; 
 
 // 3x HC-SR04 ultrasonic sensors (VCC -> 5 V, GND -> GND)
 // Left: TRIG 24 / ECHO 25 | Center: TRIG 26 / ECHO 27 | Right: TRIG 28 / ECHO 29
