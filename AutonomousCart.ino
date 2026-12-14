@@ -80,6 +80,13 @@ Encoder encR(ENCRA, ENCRB);  // right motor encoder
 long lastCountL = 0;
 long lastCountR = 0;
 
+// Tag-lost alert (LED + buzzer)  #new
+const int PIN_ALERT_LED = 30;
+const int PIN_BUZZER = 31;
+const unsigned long ALERT_BLINK_MS = 300;    // Blink / beep speed
+unsigned long lastAlertToggle = 0;
+bool alertState = false;
+
 // =================================================
 // UWB MEASUREMENTS
 // =================================================
@@ -153,6 +160,12 @@ void setup() {
   // Make sure motors start as turned off
   brake();
 
+  // Turn on the buzzer and the led if it's too far #new
+  pinMode(PIN_ALERT_LED, OUTPUT);
+  pinMode(PIN_BUZZER, OUTPUT);
+  digitalWrite(PIN_ALERT_LED, LOW);
+  digitalWrite(PIN_BUZZER, LOW);
+
   // Set ultrasonic TRIG pins as OUTPUT (starting LOW) and ECHO pins as INPUT
   for (int i = 0; i < 3; i++) {
     pinMode(TRIG_PINS[i], OUTPUT);
@@ -162,6 +175,9 @@ void setup() {
 
   // No turning right at the start
   lastSmallAngleTime = millis();
+  
+  // Not lost right at the start (to avoid sound / lights from firing at start)
+  lastPositionTime = millis();
 
 }
 
@@ -174,7 +190,9 @@ void loop() {
   // Read UWB sensors and sync measurements
   readAnchors();
   synchronizeMeasurements();
-
+  
+  // Turn on the alerts if needed #new
+  updateAlert();
   //Main (outer) PID : get the target speed from the UWB measured distance
   pid();
 
@@ -197,6 +215,39 @@ void loop() {
 void pid() {
   float error = distanceToTarget - DESIRED_DISTANCE; // How much too far the shopper is (m)
   targetSpeed = constrain(KP * error, 0, MAX_SPEED);
+}
+
+// =================================================
+// Detect if the sensors are disconnected and alert  #new
+// =================================================
+
+/*
+  bool shopperLost()
+    True when no new position for LOST_MS, or the shopper is further than LOST_DISTANCE.
+    Used by move() (to brake) and updateAlert() (to beep), so both always agree.
+*/
+bool shopperLost() {
+  return (millis() - lastPositionTime > LOST_MS) || (distanceToTarget > LOST_DISTANCE);
+}
+
+/*
+  void updateAlert()
+    Blinks the LED and beeps the buzzer while the tag is disconnected. No delay(), so it never blocks.
+*/
+void updateAlert() {
+  if (shopperLost()) {
+    if (millis() - lastAlertToggle >= ALERT_BLINK_MS) {
+      lastAlertToggle = millis();
+      alertState = !alertState;
+      digitalWrite(PIN_ALERT_LED, alertState);
+      digitalWrite(PIN_BUZZER, alertState);
+    }
+  }
+  else {
+    alertState = false;
+    digitalWrite(PIN_ALERT_LED, LOW);
+    digitalWrite(PIN_BUZZER, LOW);
+  }
 }
 
 // =================================================
@@ -437,16 +488,9 @@ void brake() {
     Turning and obstacle logic, and updates to motor speeds after the pid.
 */
 void move() {
-  obstacle = checkObstacle();
-  // Emergency stop: if any sensor sees an object within 30 cm, brake and wait
-  if (obstacle) {
-    brake();
-    lastSmallAngleTime = millis();
-    return;
-  }
 
-  // Shopper lost (no new position for LOST_MS, or too far away): brake and wait
-  if (millis() - lastPositionTime > LOST_MS || distanceToTarget > LOST_DISTANCE) {
+  // If there is an obstacle OR if the shopper is lost, brake and wait
+  if (checkObstacle() || shopperLost()) {
     brake();
     lastSmallAngleTime = millis();
     return;
@@ -500,10 +544,10 @@ void turn() {
   while (abs(encL.read() - startCount) < countsToTurn && millis() - startTime < 4000) {
     readAnchors();
     synchronizeMeasurements();
+    updateAlert();
     motorPid();
-    obstacle = checkObstacle();
     // Stop turning if an obstacle is encountered
-    if (obstacle) {
+    if (checkObstacle()) {
       break;
     }
   }
@@ -563,8 +607,10 @@ bool checkObstacle() {
       Serial.print(i);
       Serial.print(F(" at (cm): "));
       Serial.println(sensorDistCM[i]);
-      return true;
+      obstacle = true;
+      return obstacle;
     }
   }
-  return false;
+  obstacle = false;
+  return obstacle;
 }
