@@ -2,6 +2,14 @@
 #include <Encoder.h>
 #include <SimpleKalmanFilter.h>
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+// Char lists to store the packets received (one per anchor)
+char leftBuffer[100];
+uint8_t leftIndex = 0;
+char rightBuffer[100];
+uint8_t rightIndex = 0;
 
 // RPM = 265
 // GEARBOX RATIO 19:1 (RATIO = 19)
@@ -20,13 +28,13 @@ const uint32_t BAUD_RATE = 115200;
 
 // Distances (m) and angles
 // The two UWB anchors are on the front wheel axle, so the angle is measured from the axle
-const float BASELINE_M = 0.38; // Distance between the two anchors (CAD: about 0.38 m). MEASURE IT
+const float BASELINE_M = 0.40; // Distance between the two anchors (CAD: about 0.38 m). MEASURE IT
 const float ANCHOR_OFFSET = 0.25; // Anchor 1 minus anchor 2 with the shopper straight in front (m). Measure once with UwbTest (it prints cm: 3 cm -> 0.03)
-const float DESIRED_DISTANCE = 1.20; // Desired distance to the shopper
+const float DESIRED_DISTANCE = 1.0; // Desired distance to the shopper
 
 const float LOST_DISTANCE = 5.0; // Consider to have lost the shopper when past this distance
 const float TRACK = 0.40; // Distance between the two wheels
-const float TURN_ANGLE = 34; // Angle to the shopper that triggers a turn
+const float TURN_ANGLE = 25; // Angle to the shopper that triggers a turn
 
 // Maximum permitted time difference between the two UWB measurements
 const unsigned long MAX_PAIR_MS = 250;
@@ -81,8 +89,8 @@ long lastCountL = 0;
 long lastCountR = 0;
 
 // Tag-lost alert (LED + buzzer)  #new
-const int PIN_ALERT_LED = 30;
-const int PIN_BUZZER = 31;
+const int PIN_ALERT_LED = 31;
+const int PIN_BUZZER = 30;
 const unsigned long ALERT_BLINK_MS = 300;    // Blink / beep speed
 unsigned long lastAlertToggle = 0;
 bool alertState = false;
@@ -102,8 +110,8 @@ Measurement anchor1 = {0, 0};
 Measurement anchor2 = {0, 0};
 
 // Kalman Filter
-SimpleKalmanFilter filterAnchor1(0.30, 0.30, 0.25);
-SimpleKalmanFilter filterAnchor2(0.30, 0.30, 0.25);
+SimpleKalmanFilter filterAnchor1(0.30, 0.30, 0.15); // From 0.15 to 0.25 gave good results for the third parameter
+SimpleKalmanFilter filterAnchor2(0.30, 0.30, 0.15);
 
 // New measurement flags (used to know if newer measurements are available, as these are more relevant)
 bool newAnchor1 = false;
@@ -146,8 +154,8 @@ void setup() {
   // Start communication with the anchor 2 - right anchor (UWB)
   Serial3.begin(BAUD_RATE);
   // When reading a packet, wait at most 20 ms for the rest of it
-  Serial2.setTimeout(20);
-  Serial3.setTimeout(20);
+  //Serial2.setTimeout(20);
+  //Serial3.setTimeout(20);
 
   // Set motor driver pins to outputs
   pinMode(ENL, OUTPUT);
@@ -256,19 +264,49 @@ void updateAlert() {
 
 /*
   void readAnchors()
-    Reads one packet (one line, ex: P,0000,125cm) from each anchor that has data,
-    and gives it to processPacket() to decode.
+    Reads incoming data (measurements) from both anchors and stores them.
+    When a packet is complete call processPacket() to decode the data.
 */
 void readAnchors() {
 
   // Anchor 1 (left), on Serial2
-  if (Serial2.available() > 0) {
-    processPacket(Serial2.readStringUntil('\n'), 1);
+  while (Serial2.available() > 0) {
+    char c = Serial2.read();
+
+    if (c == '\n') {
+      leftBuffer[leftIndex] = '\0';
+      processPacket(leftBuffer, 1);
+      leftIndex = 0;
+    }
+    else if (c != '\r') {
+      if (leftIndex < sizeof(leftBuffer) - 1) {
+        leftBuffer[leftIndex] = c;
+        leftIndex++;
+      }
+      else {
+        leftIndex = 0;
+      }
+    }
   }
 
   // Anchor 2 (right), on Serial3
-  if (Serial3.available() > 0) {
-    processPacket(Serial3.readStringUntil('\n'), 2);
+  while (Serial3.available() > 0) {
+    char c = Serial3.read();
+
+    if (c == '\n') {
+      rightBuffer[rightIndex] = '\0';
+      processPacket(rightBuffer, 2);
+      rightIndex = 0;
+    }
+    else if (c != '\r') {
+      if (rightIndex < sizeof(rightBuffer) - 1) {
+        rightBuffer[rightIndex] = c;
+        rightIndex++;
+      }
+      else {
+        rightIndex = 0;
+      }
+    }
   }
 }
 
@@ -277,35 +315,53 @@ void readAnchors() {
     Decodes the received (measured) data and stores the measurements.
     anchorNumber: 1 = anchor 1 (left), 2 = anchor 2 (right).
 */
-void processPacket(String packet, int anchorNumber) {
+void processPacket(char* packet, int anchorNumber) {
 
-  // A distance packet starts with P (P,0000,125cm). Other lines are ignored
-  if (!packet.startsWith("P")) {
+  char slotText[8];
+  char address[8];
+  int distanceCM; // Whole cm: the Mega's sscanf cannot read decimals (%f)
+
+  // Get the values from the packet data string
+  int fields = sscanf(
+    packet,
+    "%7[^,],%7[^,],%dcm",
+    slotText,
+    address,
+    &distanceCM
+  );
+
+  // Verify that we got 3 pieces of information from the packet, as expected
+  if (fields != 3) {
     return;
   }
 
-  // The distance comes after the last comma. toInt() stops at the letters: "125cm" gives 125
-  int distanceCM = packet.substring(packet.lastIndexOf(',') + 1).toInt();
+  // A distance packet has a P in its first part (P,0000,125cm)
+  if (strchr(slotText, 'P') == NULL) {
+    return;
+  }
+
+  // L means the responder is in sleep mode
+  if (slotText[0] == 'L') {
+    return;
+  }
 
   if (distanceCM <= 0 || distanceCM > 10000) {
     return;
   }
 
+  float rawDistanceM = distanceCM / 100.0;
+  unsigned long now = millis();
+
   // If the packet comes from anchor 1
   if (anchorNumber == 1) {
-    float raw_d1 = distanceCM / 100.0;
-    float clean_d1 = filterAnchor1.updateEstimate(raw_d1); // Use a kalman filter on the raw data
-    anchor1.distance = clean_d1;
-    anchor1.timestamp = millis();
-    newAnchor1 = true; // Let the program know a new measurement is available
+    anchor1.distance = filterAnchor1.updateEstimate(rawDistanceM);
+    anchor1.timestamp = now;
+    newAnchor1 = true;
   }
-
   // If the packet comes from anchor 2
   else {
-    float raw_d2 = distanceCM / 100.0;
-    float clean_d2 = filterAnchor2.updateEstimate(raw_d2); // Use a kalman filter on the raw data
-    anchor2.distance = clean_d2;
-    anchor2.timestamp = millis();
+    anchor2.distance = filterAnchor2.updateEstimate(rawDistanceM);
+    anchor2.timestamp = now;
     newAnchor2 = true;
   }
 }
